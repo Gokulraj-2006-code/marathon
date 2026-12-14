@@ -13,7 +13,6 @@ import {
   User,
   Lock,
   AlertCircle,
-  Sparkles,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { motion, AnimatePresence } from "framer-motion";
@@ -493,27 +492,6 @@ export function LoginForm({ onLogin }: LoginFormProps) {
                 </motion.div>
               </form>
 
-              {/* Demo credentials */}
-              <motion.div
-                variants={itemVariants}
-                className={cn(
-                  "mt-8 rounded-xl border border-slate-200 dark:border-white/10",
-                  "bg-slate-50/50 dark:bg-white/3",
-                  "px-4 py-3",
-                )}
-              >
-                <div className="flex items-center gap-2 mb-2">
-                  <Sparkles className="h-3.5 w-3.5 text-amber-400" />
-                  <span className="text-xs font-bold text-slate-400 dark:text-white/50 uppercase tracking-wider">
-                    Demo Credentials
-                  </span>
-                </div>
-                <div className="flex items-center justify-center gap-1.5 font-mono text-sm">
-                  <span className="rounded-md bg-slate-200/50 dark:bg-white/5 px-2.5 py-1 text-slate-700 dark:text-white/70">admin</span>
-                  <span className="text-slate-400 dark:text-white/40">/</span>
-                  <span className="rounded-md bg-slate-200/50 dark:bg-white/5 px-2.5 py-1 text-slate-700 dark:text-white/70">password123</span>
-                </div>
-              </motion.div>
             </div>
           </motion.div>
         </motion.div>
