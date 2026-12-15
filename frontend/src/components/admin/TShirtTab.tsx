@@ -9,6 +9,7 @@ import { COLORS } from "./charts/PremiumCharts";
 import { PremiumBadge, InsightCard, PremiumAvatar, PremiumSkeleton, StatTrend, PremiumProgressRing, PremiumCard, SectionHeader, PageHeader } from "./PremiumUI";
 import { TrendBadge } from "./TrendComponents";
 import type { TShirtRow, Participant } from "./types";
+import { API_ORIGIN } from "./types";
 
 interface TShirtTabProps {
   tshirtData: TShirtRow[];
@@ -103,12 +104,12 @@ export function TShirtTab({ tshirtData, participants }: TShirtTabProps) {
             <p className="text-xs text-muted-foreground mt-0.5">Quick scanners for distribution booth</p>
           </div>
           <div className="flex gap-2 mt-3">
-            <a href="/scan" target="_blank" rel="noopener noreferrer" className="flex-1">
+            <a href={`${API_ORIGIN}/scan`} target="_blank" rel="noopener noreferrer" className="flex-1">
               <Button size="sm" className="w-full h-8 text-xs font-semibold rounded-xl bg-primary hover:bg-primary/90 text-white">
                 <QrCode className="h-3.5 w-3.5 mr-1" /> QR Scanner
               </Button>
             </a>
-            <a href="/verify" target="_blank" rel="noopener noreferrer">
+            <a href={`${API_ORIGIN}/verify`} target="_blank" rel="noopener noreferrer">
               <Button size="sm" variant="outline" className="h-8 text-xs font-semibold rounded-xl border-border">
                 <ExternalLink className="h-3.5 w-3.5" />
               </Button>

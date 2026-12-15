@@ -15,6 +15,7 @@ import * as XLSX from "xlsx";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import type { Participant } from "./types";
+import { API_ORIGIN } from "./types";
 import { PremiumAvatar, TrendBadge } from "./PremiumUI";
 
 
@@ -214,7 +215,7 @@ export function ParticipantsTab({
                   style={{ background: "var(--color-card)" }}
                 />
               </div>
-              <a href="/scan" target="_blank" rel="noopener noreferrer">
+              <a href={`${API_ORIGIN}/scan`} target="_blank" rel="noopener noreferrer">
                 <Button size="sm" variant="outline" className="h-8 md:h-9 rounded-xl text-xs md:text-sm font-semibold border-purple-500/30 text-purple-600 dark:text-purple-400 hover:bg-purple-500/10">
                   <QrCode className="h-3.5 w-3.5 mr-1" /> Scan Station
                 </Button>
@@ -452,7 +453,7 @@ export function ParticipantsTab({
                               {p.kitCollected === "Yes" ? "Mark Kit Pending" : "Mark Kit Handed Over"}
                             </Button>
                             <a
-                              href={`/verify?code=${p.verifyCode || p._id}`}
+                              href={`${API_ORIGIN}/verify?code=${p.verifyCode || p._id}`}
                               target="_blank"
                               rel="noopener noreferrer"
                               className="inline-flex"

@@ -57,5 +57,5 @@ export const RACE_PRICES: Record<string, number> = { "5k": 499, "10k": 799, "21k
 
 export const CHART_COLORS = ["#1E3A8A", "#F97316", "#059669", "#E11D48", "#8B5CF6", "#06B6D4"];
 
-const API_ORIGIN = import.meta.env.VITE_API_URL || (typeof window === "undefined" ? "http://localhost:5000" : "");
+export const API_ORIGIN = import.meta.env.VITE_API_URL || (typeof window === "undefined" ? "http://localhost:5000" : "");
 export const API_BASE = `${API_ORIGIN.replace(/\/$/, "")}/api/admin`;
