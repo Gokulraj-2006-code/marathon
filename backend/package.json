@@ -9,11 +9,11 @@
     "dev": "nodemon server.js",
     "seed": "node seed.js && node seed-test.js",
     "db": "node db-view.js",
-    "zoho-auth": "node zoho-auth.js",
-    "postinstall": "patch-package && puppeteer browsers install chrome"
+    "zoho-auth": "node zoho-auth.js"
   },
   "dependencies": {
     "@electric-sql/pglite": "^0.5.10",
+    "@whiskeysockets/baileys": "^7.2.2",
     "bcryptjs": "^2.4.3",
     "cors": "^2.8.5",
     "dotenv": "^16.4.5",
@@ -24,15 +24,14 @@
     "nodemailer": "^9.0.3",
     "pdfkit": "^0.15.0",
     "pg": "^8.23.1",
+    "pino": "^9.6.0",
     "qrcode": "^1.5.4",
     "qrcode-terminal": "^0.12.0",
     "twilio": "^6.0.2",
-    "whatsapp-web.js": "^1.34.7",
     "zod": "^4.4.3",
     "razorpay": "^2.9.0"
   },
   "devDependencies": {
-    "nodemon": "^3.1.0",
-    "patch-package": "^8.0.1"
+    "nodemon": "^3.1.0"
   }
 }

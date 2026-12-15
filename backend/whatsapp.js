@@ -4,21 +4,20 @@
  * Sends registration / payment messages automatically. Channels are tried in
  * order and the first working one wins:
  *
- *   1. whatsapp-web.js  -> a real WhatsApp number linked via QR scan (no API keys)
+ *   1. Baileys          -> a real WhatsApp number linked via QR scan (no API keys)
  *   2. Meta Cloud API   -> official business API (server-to-server)
  *   3. Twilio WhatsApp  -> via the existing Twilio dependency
  *   4. mock             -> logs to console (default when nothing is configured)
  *
  * The QR-linked web client is the recommended channel for this project: it
- * needs no third-party subscription, and the session persists to disk so the
- * QR is scanned only once.
+ * needs no third-party subscription or headless browser, and the session
+ * persists to disk so the QR is scanned only once.
  *
  * Nothing here throws — a messaging failure must never break a registration.
  */
 
 import path from "path";
 import fs from "fs";
-import { execFileSync } from "child_process";
 import dotenv from "dotenv";
 import QRCode from "qrcode";
 
@@ -69,183 +68,191 @@ const twilioConfigured = () =>
   configured(process.env.TWILIO_ACCOUNT_SID) && configured(process.env.TWILIO_AUTH_TOKEN);
 
 /* ------------------------------------------------------------------ */
-/* whatsapp-web.js client (QR-linked real number)                      */
+/* Baileys client (QR-linked real number, no browser required)         */
 /* ------------------------------------------------------------------ */
 
 const WEB_ENABLED = process.env.WHATSAPP_WEB_CLIENT !== "false";
-const AUTH_DIR = process.env.WHATSAPP_AUTH_DIR || path.join(process.cwd(), ".wwebjs_auth");
+const AUTH_DIR =
+  process.env.WHATSAPP_AUTH_DIR || path.join(process.cwd(), ".baileys_auth");
 
-let waClient = null;
+let waClient = null; // active Baileys socket
 let waStatus = WEB_ENABLED ? "starting" : "disabled";
 let currentQR = null; // base64 data URL
 let initPromise = null; // shared initialisation promise (prevents races)
+let lastInitError = null; // surfaced in the admin tab for diagnostics
 let retryAfter = 0; // cooldown timestamp after a failed init attempt
 let consecutiveFailures = 0; // drives the auto-retry backoff
 let retryTimer = null; // pending auto-retry timeout
-
-function detectChrome() {
-  const candidates = [
-    "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
-    "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe",
-  ];
-  return candidates.find((p) => fs.existsSync(p));
-}
+let clientGeneration = 0; // invalidates events from replaced sockets
+let loggedOutCode = 401; // DisconnectReason.loggedOut (set from Baileys)
 
 async function createWebClient() {
-  // Lazy import so the app starts even if puppeteer/Chrome is unavailable.
-  const pkg = await import("whatsapp-web.js");
-  // whatsapp-web.js exposes its classes on `.default` (and Client at top level).
-  const { Client, LocalAuth } = pkg.default?.Client ? pkg.default : pkg;
+  // Lazy import so a broken optional dependency cannot stop the API server.
+  const baileys = await import("@whiskeysockets/baileys");
+  const makeWASocket = baileys.default;
+  const {
+    useMultiFileAuthState,
+    fetchLatestBaileysVersion,
+    makeCacheableSignalKeyStore,
+    Browsers,
+  } = baileys;
+  const pino = (await import("pino")).default;
+  const logger = pino({ level: "silent" });
+
+  loggedOutCode = baileys.DisconnectReason?.loggedOut ?? 401;
 
   if (!fs.existsSync(AUTH_DIR)) fs.mkdirSync(AUTH_DIR, { recursive: true });
 
-  return new Client({
-    authStrategy: new LocalAuth({ dataPath: AUTH_DIR }),
-    puppeteer: {
-      headless: true,
-      executablePath: detectChrome(),
-      args: ["--no-sandbox", "--disable-setuid-sandbox"],
+  const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
+
+  // Use the current WhatsApp Web build when reachable; otherwise Baileys'
+  // bundled default is still accepted by the servers.
+  let version;
+  try {
+    ({ version } = await fetchLatestBaileysVersion());
+  } catch {
+    version = undefined;
+  }
+
+  const sock = makeWASocket({
+    ...(version ? { version } : {}),
+    auth: {
+      creds: state.creds,
+      keys: makeCacheableSignalKeyStore(state.keys, logger),
     },
+    logger,
+    browser: Browsers.ubuntu("Chrome"),
+    printQRInTerminal: false,
+    syncFullHistory: false,
+    markOnlineOnConnect: false,
+    generateHighQualityLinkPreview: false,
+    connectTimeoutMs: 60000,
+    defaultQueryTimeoutMs: 60000,
+    keepAliveIntervalMs: 30000,
+    retryRequestDelayMs: 2000,
   });
+
+  sock.ev.on("creds.update", saveCreds);
+  return sock;
 }
 
-/**
- * A previous server process can be killed (task manager, redeploy, crash)
- * while its Chrome instance is still alive. That orphan keeps the LocalAuth
- * profile directory locked and every later start then fails with:
- *   "The browser is already running for .../​.wwebjs_auth/session"
- * Kill any browser still using our profile and drop Chrome's stale lock files.
- * Best effort only - never throws. Only called when no client is active.
- */
-function cleanupStaleBrowser() {
-  try {
-    if (process.platform === "win32") {
-      const ps =
-        "$d = '" + AUTH_DIR.replace(/'/g, "''") + "'\n" +
-        "Get-CimInstance Win32_Process -Filter \"Name='chrome.exe' OR Name='headless_shell.exe' OR Name='chromium.exe'\" |\n" +
-        "  Where-Object { $_.CommandLine -and $_.CommandLine -like ('*' + $d + '*') } |\n" +
-        "  ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }";
-      const encoded = Buffer.from(ps, "utf16le").toString("base64");
-      execFileSync("powershell", ["-NoProfile", "-NonInteractive", "-EncodedCommand", encoded], {
-        stdio: "ignore",
-        timeout: 15000,
-      });
-    } else {
+function attachClientHandlers(sock, generation) {
+  sock.ev.on("connection.update", async (update) => {
+    // Ignore events from a socket that has already been replaced.
+    if (generation !== clientGeneration) return;
+
+    const { connection, lastDisconnect, qr } = update;
+
+    if (qr) {
+      waStatus = "qr_pending";
+      lastInitError = null;
       try {
-        execFileSync("pkill", ["-f", AUTH_DIR], { stdio: "ignore" });
-      } catch {
-        /* exit code 1 = no matching process, that is fine */
+        currentQR = await QRCode.toDataURL(qr, { width: 320, margin: 1 });
+      } catch (err) {
+        currentQR = null;
+        lastInitError = err.message;
       }
+      console.log("[WhatsApp] A new QR code is ready - open the admin WhatsApp tab to scan it.");
     }
-  } catch {
-    /* cleanup is best effort - startup must not fail because of it */
-  }
 
-  try {
-    const sessionDir = path.join(AUTH_DIR, "session");
-    for (const f of ["SingletonCookie", "SingletonLock", "SingletonSocket", "lockfile"]) {
-      fs.rmSync(path.join(sessionDir, f), { force: true });
-    }
-  } catch {
-    /* ignore */
-  }
-}
-
-function attachClientHandlers(client) {
-  client.on("qr", async (qr) => {
-    waStatus = "qr_pending";
-    try {
-      currentQR = await QRCode.toDataURL(qr, { width: 256, margin: 1 });
-    } catch {
+    if (connection === "open") {
+      waStatus = "connected";
       currentQR = null;
+      lastInitError = null;
+      consecutiveFailures = 0;
+      retryAfter = 0;
+      console.log("[WhatsApp] Web client connected - automated messages enabled.");
+      return;
     }
-    console.log("[WhatsApp] A new QR code is ready - open the admin WhatsApp tab to scan it.");
-  });
 
-  client.on("ready", () => {
-    waStatus = "connected";
-    currentQR = null;
-    console.log("[WhatsApp] Web client connected - automated messages enabled.");
-  });
+    if (connection === "close") {
+      if (generation !== clientGeneration) return;
 
-  client.on("authenticated", () => {
-    waStatus = "connected";
-    currentQR = null;
-  });
+      const statusCode = lastDisconnect?.error?.output?.statusCode;
+      waClient = null;
+      initPromise = null;
+      currentQR = null;
 
-  client.on("auth_failure", (msg) => {
-    waStatus = "error";
-    currentQR = null;
-    console.error("[WhatsApp] Authentication failed:", msg);
-  });
+      if (statusCode === loggedOutCode) {
+        waStatus = "disconnected";
+        lastInitError = "WhatsApp logged out this linked device - scan a new QR code.";
+        // Stale credentials can never reconnect; clear them so the next start
+        // shows a fresh QR instead of failing forever.
+        try {
+          fs.rmSync(AUTH_DIR, { recursive: true, force: true });
+        } catch {
+          /* ignore */
+        }
+        console.warn("[WhatsApp] Linked device was logged out - session cleared.");
+        return;
+      }
 
-  client.on("disconnected", (reason) => {
-    console.warn("[WhatsApp] Disconnected:", reason);
-    waClient = null;
-    initPromise = null;
-    if (process.env.WHATSAPP_AUTO_RECONNECT === "true" && WEB_ENABLED) {
-      waStatus = "starting";
-      initWebClient().catch(() => {});
-    } else {
-      waStatus = "disconnected";
+      console.warn(`[WhatsApp] Connection closed (code ${statusCode ?? "unknown"}).`);
+
+      if (process.env.WHATSAPP_AUTO_RECONNECT === "true" && WEB_ENABLED) {
+        waStatus = "starting";
+        consecutiveFailures += 1;
+        scheduleAutoRetry();
+      } else {
+        waStatus = "disconnected";
+      }
     }
   });
 }
 
 /** Keep retrying in the background (bounded) so the tab self-heals. */
-function scheduleAutoRetry() {
-  if (retryTimer || !WEB_ENABLED || consecutiveFailures >= 5) return;
-  const delay = Math.min(30000, 5000 * consecutiveFailures);
+function scheduleAutoRetry(delayOverride) {
+  if (retryTimer || !WEB_ENABLED || consecutiveFailures >= 8) return;
+  const delay =
+    delayOverride ?? Math.min(30000, 5000 * Math.max(1, consecutiveFailures));
   retryTimer = setTimeout(() => {
     retryTimer = null;
-    if (!waClient && WEB_ENABLED) initWebClient().catch(() => {});
+    if (!waClient && WEB_ENABLED) initWebClient(true).catch(() => {});
   }, delay);
 }
 
 /**
- * Start (or reuse) the whatsapp-web.js client.
+ * Start (or reuse) the Baileys socket.
  * @param {boolean} force - ignore the failure cooldown (manual user action)
  */
 async function initWebClient(force = false) {
   // Guard against concurrent calls: the first caller wins and everyone else
-  // reuses the same promise. Without this, two simultaneous calls each create
-  // a Client with the same dataPath and puppeteer throws
-  // "The browser is already running for .../.wwebjs_auth/session".
+  // reuses the same promise.
   if (initPromise) return initPromise;
-  if (!force && Date.now() < retryAfter) return waClient; // short cooldown after a failure
+  if (!force && Date.now() < retryAfter) return waClient;
 
   initPromise = (async () => {
     if (waClient || !WEB_ENABLED) return waClient;
 
-    // Clear an orphaned browser / stale lock left behind by a previous process.
-    cleanupStaleBrowser();
+    const generation = ++clientGeneration;
     waStatus = "starting";
     currentQR = null;
 
-    let lastError = null;
+    let sock = null;
+    let attemptError = null;
+
     for (let attempt = 1; attempt <= 2; attempt++) {
       try {
-        const client = await createWebClient();
-        attachClientHandlers(client);
-        waClient = client;
-        await client.initialize();
-        lastError = null;
+        sock = await createWebClient();
+        attachClientHandlers(sock, generation);
+        waClient = sock;
+        lastInitError = null;
+        attemptError = null;
         break;
       } catch (err) {
-        lastError = err;
+        attemptError = err;
         waClient = null;
-        if (attempt === 1) {
-          cleanupStaleBrowser(); // the failed attempt may leave a browser behind
-          await sleep(1500);
-        }
+        sock = null;
+        if (attempt === 1) await new Promise((r) => setTimeout(r, 1500));
       }
     }
 
-    if (lastError) {
-      console.error("[WhatsApp] Web client init failed:", lastError.message);
+    if (attemptError || !sock) {
+      const message = attemptError?.message || "Unknown WhatsApp client error";
+      console.error("[WhatsApp] Web client init failed:", message);
+      lastInitError = message;
       waStatus = "error";
       waClient = null;
-      initPromise = null; // let the next status/QR request retry
       consecutiveFailures += 1;
       retryAfter = Date.now() + Math.min(30000, 5000 * consecutiveFailures);
       scheduleAutoRetry();
@@ -254,6 +261,7 @@ async function initWebClient(force = false) {
       retryAfter = 0;
     }
 
+    initPromise = null;
     return waClient;
   })();
 
@@ -262,8 +270,8 @@ async function initWebClient(force = false) {
 
 async function sendViaWeb(to, message) {
   if (!waClient) return { ok: false, error: "web_client_not_ready" };
-  const jid = `${to.replace("+", "")}@c.us`;
-  await waClient.sendMessage(jid, message);
+  const jid = `${String(to).replace(/\D/g, "")}@s.whatsapp.net`;
+  await waClient.sendMessage(jid, { text: message });
   return { ok: true };
 }
 
@@ -317,6 +325,7 @@ export function getWhatsAppStatus() {
   return {
     status: waStatus,
     qr: currentQR,
+    error: lastInitError,
     webEnabled: WEB_ENABLED,
     channels: {
       web: waStatus === "connected",
@@ -331,17 +340,29 @@ export async function ensureWebClientStarted(force = false) {
 }
 
 export async function disconnectWebClient() {
+  // Invalidate the current socket's handlers before closing it so its close
+  // event cannot overwrite the state of a socket started right afterwards.
+  clientGeneration += 1;
+
+  if (retryTimer) {
+    clearTimeout(retryTimer);
+    retryTimer = null;
+  }
+
   if (waClient) {
+    const sock = waClient;
+    waClient = null;
     try {
-      await waClient.destroy();
+      await sock.end(undefined);
     } catch {
       /* ignore */
     }
-    waClient = null;
   }
-  initPromise = null; // allow a fresh client on the next start request
+
+  initPromise = null;
   waStatus = "disconnected";
   currentQR = null;
+  lastInitError = null;
 }
 
 /**
@@ -465,10 +486,13 @@ export async function sendPaymentWhatsApp(participant, baseUrl) {
 
 async function sendImageViaWeb(to, buffer, filename, caption) {
   if (!waClient) return { ok: false, error: "web_client_not_ready" };
-  const pkg = await import("whatsapp-web.js");
-  const mod = pkg.default?.MessageMedia ? pkg.default : pkg;
-  const media = new mod.MessageMedia("image/png", buffer.toString("base64"), filename);
-  await waClient.sendMessage(`${to.replace("+", "")}@c.us`, media, caption ? { caption } : {});
+  const jid = `${String(to).replace(/\D/g, "")}@s.whatsapp.net`;
+  await waClient.sendMessage(jid, {
+    image: buffer,
+    mimetype: "image/png",
+    fileName: filename,
+    ...(caption ? { caption } : {}),
+  });
   return { ok: true };
 }
 

@@ -437,7 +437,7 @@ async function sendSMS(phone, message) {
   }
 }
 // --- WHATSAPP -------------------------------------------------------
-// The whatsapp-web.js client is managed by whatsapp.js, which also handles
+// The Baileys client is managed by whatsapp.js, which also handles
 // QR-code generation, session persistence and channel fallback. It is started
 // lazily via ensureWebClientStarted() and initialised here at boot.
 ensureWebClientStarted().catch((err) =>
@@ -445,9 +445,9 @@ ensureWebClientStarted().catch((err) =>
 );
 const WEB_ACTIVE = getWhatsAppStatus();
 if (
+  WEB_ACTIVE.webEnabled ||
   WEB_ACTIVE.channels.cloud ||
-  WEB_ACTIVE.channels.twilio ||
-  WEB_ACTIVE.channels.web
+  WEB_ACTIVE.channels.twilio
 ) {
   console.log("Whatsapp automation active.");
 } else {
@@ -2954,9 +2954,14 @@ app.post("/api/admin/whatsapp/qr", authenticateAdmin, async (req, res) => {
   try {
     await disconnectWebClient();
     await ensureWebClientStarted(true); // manual action -> ignore failure cooldown
-    // Give the client a moment to emit the first QR code.
-    await new Promise((r) => setTimeout(r, 2500));
-    res.json(getWhatsAppStatus());
+    // Wait for WhatsApp to emit the first QR (usually 1-4s, occasionally longer).
+    const deadline = Date.now() + 12000;
+    let status = getWhatsAppStatus();
+    while (!status.qr && status.status !== "connected" && status.status !== "error" && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 500));
+      status = getWhatsAppStatus();
+    }
+    res.json(status);
   } catch (error) {
     res.status(500).json({ error: error.message });
   }

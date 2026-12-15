@@ -13,6 +13,7 @@ import {
 interface WaStatus {
   status: "starting" | "qr_pending" | "connected" | "disconnected" | "disabled" | "error";
   qr: string | null;
+  error?: string | null;
   webEnabled: boolean;
   channels: { web: boolean; cloud: boolean; twilio: boolean };
 }
@@ -59,8 +60,8 @@ export function WhatsAppTab() {
 
   useEffect(() => {
     refresh(true);
-    // Poll for status/QR changes. The backend re-starts the browser itself
-    // after a failure, so a transient "error" heals without user action.
+    // Poll for status/QR changes. The backend restarts the WhatsApp client
+    // itself after a transient failure, so "error" can heal without user action.
     const t = setInterval(() => refresh(true), 2500);
     return () => clearInterval(t);
   }, [refresh]);
@@ -78,9 +79,9 @@ export function WhatsAppTab() {
       if (data.qr) {
         toast.info("Scan this QR code with WhatsApp to link your number");
       } else if (data.status === "error") {
-        toast.error("Could not start the WhatsApp browser - try again in a few seconds");
+        toast.error("Could not start WhatsApp - try again in a few seconds");
       } else {
-        toast.info("Starting the WhatsApp browser - press Show QR code again shortly");
+        toast.info("Starting WhatsApp - the QR code will appear in a moment");
       }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "QR request failed");
@@ -213,13 +214,19 @@ export function WhatsAppTab() {
                   {status?.status === "connected"
                     ? "Already linked"
                     : status?.status === "error"
-                      ? 'Could not start the browser - click "Show QR code" to retry'
+                      ? 'Could not start WhatsApp - click "Show QR code" to retry'
                       : status?.status === "starting"
-                        ? "Starting the browser…"
+                        ? "Starting WhatsApp…"
                         : "QR code will appear here"}
                 </p>
               </div>
             </div>
+          )}
+
+          {status?.status === "error" && status.error && (
+            <p className="max-w-sm text-center text-[11px] leading-relaxed text-destructive">
+              {status.error}
+            </p>
           )}
 
           <div className="flex gap-2">
