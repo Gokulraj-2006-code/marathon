@@ -146,6 +146,11 @@ function attachClientHandlers(sock, generation) {
     if (qr) {
       waStatus = "qr_pending";
       lastInitError = null;
+      // A QR proves the connection reached WhatsApp; QR-expiry closes (408)
+      // must not count towards the failure limit or the tab would stop
+      // refreshing the code after a few minutes of waiting.
+      consecutiveFailures = 0;
+      retryAfter = 0;
       try {
         currentQR = await QRCode.toDataURL(qr, { width: 320, margin: 1 });
       } catch (err) {
