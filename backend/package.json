@@ -10,7 +10,7 @@
     "seed": "node seed.js && node seed-test.js",
     "db": "node db-view.js",
     "zoho-auth": "node zoho-auth.js",
-    "postinstall": "patch-package"
+    "postinstall": "patch-package && puppeteer browsers install chrome"
   },
   "dependencies": {
     "@electric-sql/pglite": "^0.5.10",
